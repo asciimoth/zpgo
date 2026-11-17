@@ -95,9 +95,76 @@ It then completes one item in the parent task. Do not also call the parent's
 can return before the task is complete. Ending a task does not indicate success
 or failure.
 
-Without a usable `ZIG_PROGRESS` channel, the library disables reporting.
-Task updates then have no effect. The library does not print to stdout or
-stderr and does not draw a display.
+By default, the library disables reporting without a usable `ZIG_PROGRESS`
+channel. Task updates then have no effect. The library prints only if the caller
+explicitly enables the local renderer described below.
+
+### Render progress in a root process
+
+Set `Renderer` to enable a local display when no parent receives progress:
+
+```go
+p, err := zpgo.New(zpgo.Options{
+    RootName:            "build",
+    EstimatedTotalItems: 2,
+    Renderer: &zpgo.RendererOptions{
+        Writer: os.Stderr,
+    },
+})
+if err != nil {
+    return err
+}
+defer p.Close()
+```
+
+Use the same task methods shown above. The renderer shows a tree with progress
+bars and counts. Tasks with unknown totals show a spinner. Child process reports
+appear in the same tree. `Close` clears the display; it does not close the writer.
+See the [standalone example](examples/render/main.go), or run it in a terminal:
+
+```sh
+go run ./examples/render
+```
+
+The example runs for about eight seconds. It shows file discovery, concurrent
+asset and code builds, documentation, test suites, and release packaging. Nested
+tasks finish at different times, and discovery changes from an unknown total to
+a known total.
+
+Set `UNICODE_PROGRESS_BAR=true` to use Fira Code bars and spinners, as in `zpg`.
+This requires Fira Code or a font with the same progress characters. Only the
+exact value `true` enables this style; other values use ASCII. The renderer reads
+the value when `New` creates it.
+
+```sh
+UNICODE_PROGRESS_BAR=true go run ./examples/render
+```
+
+Rendering is an explicit choice. It starts only if `File` is nil,
+`ZIG_PROGRESS` is **absent**, and `Disable` is false. An empty, invalid, or closed
+environment channel does not enable the renderer. A supplied pipe always takes
+priority. A nil `Renderer` keeps the existing behavior.
+
+The caller must give the renderer **exclusive access to the terminal** until
+`Close` returns. Start on an empty line. Do not write logs or child process output
+to that terminal while the display is active. This includes stdout and stderr
+when they share a terminal. The renderer does not capture standard streams or
+provide an interface for additional messages.
+
+The writer must support ANSI cursor movement and UTF-8. A nil `Writer` uses
+`os.Stderr`. No terminal check is made, so callers must omit `Renderer` when
+output is redirected and ANSI output is unwanted. `Width` and `Height` specify
+terminal dimensions in cells. Zero values use the current size of an `*os.File`
+terminal, or 80 columns by 24 rows if its size is unavailable. The display clips
+long labels and excess rows to fit. It reserves the last column and row.
+Labels cannot insert terminal commands: the renderer replaces control characters,
+line separators, direction controls, and invalid UTF-8 with `?`.
+
+`Manual`, `RefreshInterval`, and `InitialDelay` also control the renderer.
+`Flush` redraws the tree. Renderer writes are synchronous and can block, including
+during `Close`. A write error disables reporting and is available through `Err`.
+Local rendering works on all platforms with a suitable writer; child progress
+pipes still require a supported Unix platform.
 
 ### Run the combined example
 
@@ -200,8 +267,9 @@ get its root task. See the [Go API documentation][api] for full signatures.
 | `RootName` | Root task name. |
 | `EstimatedTotalItems` | Root task item estimate. Zero means unknown. |
 | `File` | Writable pipe to use. If omitted, read `ZIG_PROGRESS`. |
+| `Renderer` | Local display when no pipe or environment channel is set. |
 | `Disable` | Disable reporting. |
-| `Manual` | Send and collect reports only when `Flush` is called. |
+| `Manual` | Disable automatic updates; use `Flush` to send or draw progress. |
 | `RefreshInterval` | Time between reports. Zero uses 80 ms. |
 | `InitialDelay` | Delay before the first report. Zero starts immediately. |
 | `NameSize` | Name size in bytes. Default: 120. Use 40 for published format. |
@@ -213,10 +281,10 @@ channel disables reporting without an error.
 | Reporter method | Action |
 | --- | --- |
 | `Root()` | Get the root task. |
-| `Enabled()` | Check whether the progress channel is open. |
-| `Flush()` | Collect child reports and try to send the current tree. |
+| `Enabled()` | Check whether pipe reporting or local rendering is active. |
+| `Flush()` | Collect child reports and send or draw the current tree. |
 | `Err()` | Get the first permanent output error, if any. |
-| `Close()` | Stop updates, try to send a final report, and release resources. |
+| `Close()` | Send a final report or clear the display, and free resources. |
 
 Always close the reporter. Use `defer p.Close()` to release its resources when
 the function returns. Ending the root task also closes the reporter. Closing
@@ -301,6 +369,19 @@ the reporter.
 [issues]: https://github.com/asciimoth/zpgo/issues
 [pulls]: https://github.com/asciimoth/zpgo/pulls
 [topic]: https://github.com/topics/zig-progress-protocol
+
+## Tests
+
+Run `just test-race` for the test suite with the race detector, and `just coverage`
+for a statement coverage report. Tests include malformed child packets, partial
+reports, unsafe terminal labels, tree limits, output errors, and resource cleanup.
+
+Run `just test-fuzz 30s` to fuzz each input boundary for 30 seconds with two workers.
+The six targets cover packet decoding, name truncation, label rendering, tree
+validation, decoded report rendering, and fragmented reports through real pipes.
+The pipe target requires a supported Unix platform. Fuzz seeds also run as part
+of the normal test suite. Failed fuzz inputs are saved in `testdata/fuzz` so they
+can be kept as regression cases.
 
 ## License
 

@@ -41,7 +41,11 @@ type Options struct {
 	// Do not call File.Fd or change its blocking mode while reporting is active.
 	File    *os.File
 	Disable bool
-	// Manual disables the update goroutine. Call Flush to collect and send reports.
+	// Renderer enables a local display only when File is nil and ZIG_PROGRESS
+	// is absent. Nil keeps the default behavior: no local display.
+	Renderer *RendererOptions
+	// Manual disables automatic updates. Call Flush to collect child reports
+	// and send or draw the current tree. Close still sends a final pipe report.
 	Manual          bool
 	RefreshInterval time.Duration
 	InitialDelay    time.Duration
@@ -57,6 +61,7 @@ type Progress struct {
 	root            Node
 	nodes           []*nodeState
 	out             *pipeFile
+	renderer        *treeRenderer
 	nameSize        int
 	closed          bool
 	err             error
@@ -69,8 +74,8 @@ type Progress struct {
 }
 
 // New creates a reporter. A missing or unusable environment channel disables
-// reporting without an error. Invalid options or an unusable explicit File
-// return an error. Reporting never writes to stdout or stderr.
+// reporting without an error, unless Renderer is set and ZIG_PROGRESS is absent.
+// Invalid options or an unusable explicit File return an error.
 func New(opts Options) (*Progress, error) {
 	if opts.NameSize == 0 {
 		opts.NameSize = DefaultNameSize
@@ -84,6 +89,9 @@ func New(opts Options) (*Progress, error) {
 	if opts.RefreshInterval == 0 {
 		opts.RefreshInterval = 80 * time.Millisecond
 	}
+	if opts.Renderer != nil && (opts.Renderer.Width < 0 || opts.Renderer.Height < 0) {
+		return nil, fmt.Errorf("zpgo: renderer dimensions must not be negative")
+	}
 	p := &Progress{nameSize: opts.NameSize}
 	if !opts.Disable {
 		var err error
@@ -92,11 +100,15 @@ func New(opts Options) (*Progress, error) {
 			if err != nil {
 				return nil, fmt.Errorf("zpgo: progress file: %w", err)
 			}
-		} else if fd, ok := environmentFD(os.Getenv("ZIG_PROGRESS")); ok {
-			p.out, _ = duplicateFD(fd, true)
+		} else if value, set := os.LookupEnv("ZIG_PROGRESS"); set {
+			if fd, ok := environmentFD(value); ok {
+				p.out, _ = duplicateFD(fd, true)
+			}
+		} else if opts.Renderer != nil {
+			p.renderer = newTreeRenderer(*opts.Renderer)
 		}
 	}
-	if p.out == nil {
+	if p.out == nil && p.renderer == nil {
 		return p, nil
 	}
 	s := &nodeState{active: true, record: record{name: wireName(opts.RootName, p.nameSize), total: saturate(opts.EstimatedTotalItems, maxTotal)}}
@@ -129,11 +141,11 @@ func environmentFD(value string) (int, bool) {
 // Root returns the root task. A disabled reporter returns a no-op node.
 func (p *Progress) Root() Node { return p.root }
 
-// Enabled reports whether the progress channel is open.
+// Enabled reports whether pipe reporting or local rendering is active.
 func (p *Progress) Enabled() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.out != nil
+	return p.out != nil || p.renderer != nil
 }
 
 // Err returns the first permanent output error, if any. Such an error disables
@@ -147,9 +159,13 @@ func (p *Progress) Err() error {
 // Flush collects child reports and tries to send the current tree without
 // waiting for pipe space. ErrWouldBlock asks the caller to retry later. Partial
 // packets finish before newer packets. Disabled or closed reporters do nothing.
+// With a Renderer, Flush redraws the display and can block on its Writer.
 func (p *Progress) Flush() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.renderer != nil {
+		return p.renderResult(p.renderer.draw(p.snapshotRecords()))
+	}
 	if p.out == nil {
 		return p.err
 	}
@@ -215,12 +231,15 @@ func (p *Progress) run(stop <-chan struct{}, done chan<- struct{}, delay, interv
 // descriptors. It does not wait for or terminate child processes. Final delivery
 // is best effort: ErrWouldBlock means the receiver must drain the pipe sooner.
 // Repeated calls return the same result. Ending the root also calls Close.
+// With a Renderer, Close clears the display and does not close its Writer.
 func (p *Progress) Close() error {
 	p.mu.Lock()
 	if !p.closed {
 		p.closeErr = p.err
 		if p.out != nil {
 			p.closeErr = p.flushLocked(true)
+		} else if p.renderer != nil {
+			p.closeErr = p.renderResult(p.renderer.clear())
 		}
 		p.closed = true
 		p.disconnect()
@@ -234,6 +253,7 @@ func (p *Progress) Close() error {
 }
 
 func (p *Progress) disconnect() {
+	p.renderer = nil
 	if p.out != nil {
 		_ = p.out.close()
 		p.out = nil

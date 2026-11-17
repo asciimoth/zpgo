@@ -36,7 +36,7 @@
           version = "dev";
           src = nixpkgs.lib.cleanSource ./.;
           proxyVendor = true;
-          vendorHash = "sha256-C4gw9pPive9ItzLhRCsnpFGdqD4lx0pwi0Dc/G0OHBg=";
+          vendorHash = "sha256-zAkNtqVKv0pGMZxyGsZfWl+7r08nmZH20jOOWbDg8TE=";
         }).goModules;
     in
     {

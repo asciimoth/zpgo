@@ -26,6 +26,15 @@ test-min:
 test-race:
     go test -race -count=1 ./...
 
+# Fuzz each input boundary for the given duration, with two workers.
+[positional-arguments]
+test-fuzz duration="10s":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for target in FuzzDecode FuzzName FuzzRendererLabels FuzzRenderTree FuzzDecodeRender FuzzChildReports; do
+        GOMAXPROCS=2 go test -run='^$' -fuzz="^${target}$" -fuzztime="$1" -parallel=2 .
+    done
+
 # Require the independent zpg protocol compatibility tests.
 test-compat:
     ZPGO_REQUIRE_ZPG=1 go test -run '^TestZpgCompatibility$' -count=1 -timeout=60s ./...

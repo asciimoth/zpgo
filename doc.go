@@ -1,8 +1,10 @@
 // Package zpgo reports task trees through the Zig progress protocol.
 //
 // New reads the ZIG_PROGRESS environment variable. Without a usable channel,
-// reporting is disabled. The package does not draw a terminal display or write
-// to stdout or stderr. Use zpg or another supervisor to display the reports.
+// reporting is disabled by default. Set Options.Renderer to draw a local task
+// tree when ZIG_PROGRESS is absent and no explicit pipe is supplied. The caller
+// must give the renderer exclusive access to its terminal until Close returns.
+// Otherwise, use zpg or another supervisor to display the reports.
 //
 // Start tasks with Progress.Root and Node.Start. Defer Node.End for each task
 // and Progress.Close for the reporter. Ending a task completes one item in its

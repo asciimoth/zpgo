@@ -142,6 +142,10 @@ func (c *childPipe) read(nameSize int) {
 }
 
 func (p *Progress) snapshot() []byte {
+	return encode(p.snapshotRecords(), p.nameSize)
+}
+
+func (p *Progress) snapshotRecords() []record {
 	records := make([]record, len(p.nodes), MaxNodes)
 	indices := make(map[*nodeState]byte, len(p.nodes))
 	for i, s := range p.nodes {
@@ -180,5 +184,5 @@ func (p *Progress) snapshot() []byte {
 			records = append(records, r)
 		}
 	}
-	return encode(records, p.nameSize)
+	return records
 }
