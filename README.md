@@ -2,8 +2,9 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/asciimoth/zpgo.svg)][api]
 
-`zpgo` is a Go library that reports task progress through the Zig progress
-protocol. Use it to report tasks, subtasks, and progress from child processes.
+`zpgo` reports progress from Go programs through the Zig progress protocol.
+It can draw a task tree in a terminal or send the tree to a parent process.
+The tree can include progress from child processes.
 
 `zpgo` requires Go 1.22 or later. Pipe reporting supports Linux, macOS, FreeBSD,
 OpenBSD, NetBSD, and DragonFly BSD.
@@ -16,33 +17,26 @@ go get github.com/asciimoth/zpgo
 
 ## Zig progress protocol
 
-The Zig progress protocol sends a task tree from a child process to its
-parent through a pipe. Tasks have names, completed item counts, and estimated
-totals. The `ZIG_PROGRESS` environment variable gives the pipe descriptor.
-A parent can merge task trees from its children into a single progress display.
+The Zig progress protocol sends a task tree from a child process to its parent
+through a pipe. Each task has a name, a completed item count, and an estimated
+total. The `ZIG_PROGRESS` environment variable contains the pipe's file
+descriptor. A parent can merge trees from multiple children into one display.
 
-The protocol also works outside the Zig toolchain. For example,
-[`zpg`][zpg] can run your Go program and display its progress in a terminal.
-Use `zpgo` to send reports to `zpg` or another compatible receiver.
+The protocol works outside the Zig toolchain. You can send reports to any
+compatible receiver. To run a Go program and display its progress in a
+terminal, use [`zpg`][zpg].
 
-See Andrew Kelley's [protocol specification][spec] for the protocol design.
-For client libraries in other languages, see [`zppy`][zppy] (Python),
-[`zprs`][zprs] (Rust), and [`zpjs`][zpjs] (JavaScript).
+Andrew Kelley describes the format in the [Zig progress protocol specification][spec].
+Client libraries are available for Python ([`zppy`][zppy]), Rust
+([`zprs`][zprs]), and JavaScript ([`zpjs`][zpjs]).
 
 ![zpg displaying a task tree](https://vhs.charm.sh/vhs-5OKsqixxKTapPmjdIv2Qhf.gif)
 
 ## Library usage
 
-If you use this library, [open an issue][issues] or [send a pull request][pulls]
-with a link to your project. This helps us track use of the Zig progress
-protocol outside the Zig toolchain.
-
-Add the [`zig-progress-protocol` topic][topic] to your GitHub repository. Use
-the same tag on other platforms so people can find related projects.
-
 ### Report tasks
 
-Save this example as `main.go` in your Go module:
+Save the following program as `main.go` in your Go module.
 
 ```go
 package main
@@ -82,7 +76,7 @@ func run() error {
 }
 ```
 
-Build and run the program in a terminal to see the local tree.
+Build and run the program in a terminal to display the task tree.
 
 ```sh
 go build -o progress-demo .
@@ -91,42 +85,40 @@ go build -o progress-demo .
 
 To send the same tree to a parent, run `zpg ./progress-demo`.
 
-Each task can start child tasks. `End` removes the task and its descendants.
-It then completes one item in the parent task. Do not also call the parent's
-`CompleteOne` for the same child task. Use `defer task.End()` in functions that
-can return before the task is complete. Ending a task does not indicate success
-or failure.
+Use `Start` to create a child task. `End` removes the child task and its
+descendants, then adds one completed item to the parent. Reserve the parent's
+`CompleteOne` calls for other items. Use `defer task.End()` in functions that
+can return before the task is complete. The completed item count includes
+tasks that end with an error.
 
 `NewAuto` checks these conditions in order and uses the first match.
 
 | Condition | Progress output |
 | --- | --- |
-| `ZIG_PROGRESS` names a usable pipe | Send reports to the parent pipe. |
-| `ZIG_PROGRESS` is set to any other value | Disabled. |
-| `ZPG_NO_PROGRESS=1` | Skip the local display. |
-| stderr is a usable terminal | Draw the local tree on stderr. |
-| stdout is a usable terminal | Draw the local tree on stdout. |
-| Neither stream is a usable terminal | Disabled. |
+| `ZIG_PROGRESS` specifies a usable pipe | Send reports to the parent. |
+| Any other set value of `ZIG_PROGRESS` | Disable reporting. |
+| `ZPG_NO_PROGRESS=1` | Disable the local display. |
+| stderr is a usable terminal | Draw the tree on stderr. |
+| stdout is a usable terminal | Draw the tree on stdout. |
+| Neither stream is a usable terminal | Disable reporting. |
 
-`NewAuto` skips read-only Unix and Windows terminals. It uses a Windows console
-only if processed output and virtual terminal processing are both enabled.
-The stdout and stderr methods work in all of these cases.
+A usable terminal must be writable. On Windows, the console must also have
+processed output and virtual terminal processing enabled. The reporter's
+stdout and stderr methods work regardless of the output selected by `NewAuto`.
 
-Run the [NewAuto example](examples/auto/main.go) from the repository root in a
-terminal. It updates two tasks and prints messages to stdout and stderr.
+The repository's `NewAuto` example updates two tasks and writes to stdout and
+stderr. See the [NewAuto example](examples/auto/main.go).
 
-```sh
-just run-auto
-just run-auto-zpg
-```
-
-`just run-auto` draws the tree locally. `just run-auto-zpg` sends progress to
-`zpg`, which draws the tree. The second recipe requires `zpg` on `PATH` and a
-supported Unix platform.
+From the repository root, run `just run-auto` in a terminal to draw the tree
+locally. To send reports to `zpg`, run `just run-auto-zpg` on a supported Unix
+platform with `zpg` on `PATH`.
 
 ### Render progress in a root process
 
-Set `Renderer` to enable a local display when no parent receives progress:
+To draw a local tree with `New`, set `Renderer`, leave `File` nil, and keep
+`Disable` false. Unset `ZIG_PROGRESS` before you run the program. If you supply
+a pipe, `New` uses that pipe when reporting is enabled. Any value of
+`ZIG_PROGRESS`, including an empty value, prevents local rendering.
 
 ```go
 p, err := zpgo.New(zpgo.Options{
@@ -142,36 +134,53 @@ if err != nil {
 defer p.Close()
 ```
 
-Use the same task methods shown above. The renderer shows a tree with progress
-bars and counts. Tasks with unknown totals show a spinner. Child process reports
-appear in the same tree. `Close` clears the display; it does not close the writer.
-See the [standalone example](examples/render/main.go), or run it in a terminal:
+Use the same task methods as in the first example. The renderer draws progress
+bars and counts. It draws a spinner for each task with an unknown total and
+includes child process progress in the same tree. `Close` clears the display
+and leaves the writer open.
+
+From the repository root, run the [standalone example](examples/render/main.go).
 
 ```sh
 go run ./examples/render
 ```
 
 The example runs for about eight seconds. It shows file discovery, concurrent
-asset and code builds, documentation, test suites, and release packaging. Nested
-tasks finish at different times, and discovery changes from an unknown total to
-a known total.
+asset and code builds, documentation, test suites, and release packaging.
+Nested tasks finish at different times. The file discovery task starts with an
+unknown total and sets the total partway through.
 
-Set `UNICODE_PROGRESS_BAR=true` to use Fira Code bars and spinners, as in `zpg`.
-This requires Fira Code or a font with the same progress characters. Only the
-exact value `true` enables this style. Other values select ASCII bars and
-spinners. The renderer reads the value at startup.
+To use the same Fira Code bars and spinners as `zpg`, use Fira Code or a font
+with the same progress characters. Set `UNICODE_PROGRESS_BAR=true` before
+starting the reporter. The renderer uses ASCII bars and spinners for all
+other values.
 
 ```sh
 UNICODE_PROGRESS_BAR=true go run ./examples/render
 ```
 
-With `New`, local rendering starts only if `Renderer` is set, `File` is nil,
-`ZIG_PROGRESS` is **absent**, and `Disable` is false. An empty, invalid, or closed
-environment channel does not enable the renderer. A supplied pipe always takes
-priority. A nil `Renderer` keeps the existing behavior.
+The writer must support ANSI cursor movement and UTF-8. A nil `Writer` selects
+`os.Stderr`. An explicit `Renderer` sends ANSI output even if the writer points
+to a file or pipe.
 
-Start on an empty line. To write above the tree, use the same reporter for all
-output to its terminal. Each call writes to its named stream. For example:
+`Width` and `Height` specify terminal dimensions in cells. For each zero
+value, the renderer uses the current terminal dimension if the writer is an
+`*os.File` and the dimension is available. The fallback is 80 columns by 24
+rows. The renderer reserves the last column and row. It clips long labels and
+excess rows to fit. It replaces control characters, line separators,
+direction controls, and invalid UTF-8 in labels with `?`.
+
+Use `Manual`, `RefreshInterval`, and `InitialDelay` to control display updates.
+Call `Flush` to redraw the tree. The renderer writes synchronously, so calls
+that write to the display, including `Close`, can block. A renderer write
+error disables reporting and sets the error returned by `Err`. Local rendering
+works on any platform with a suitable writer.
+
+#### Write messages above the tree
+
+Start the display on an empty line. Use the reporter for all output to the
+terminal it draws on. Direct writes, including output from child processes,
+can disrupt the display.
 
 ```go
 p.PrintfStdout("built %s\n", name)
@@ -179,58 +188,47 @@ p.PrintStderr("checking archive\n")
 p.WriteStdout(data)
 ```
 
-Use `PrintStdout` and `PrintStderr` for `fmt.Print` formatting. Use
-`PrintfStdout` and `PrintfStderr` for format strings. Use `WriteStdout` and
-`WriteStderr` for raw bytes. Each method returns the payload byte count and an
-error. A stream write error is returned to the caller. A renderer write error
-also sets `p.Err()`. These methods work with pipe reporting or with reporting
-disabled. Direct writes, including child process output, can disrupt the tree.
+Use `PrintStdout` or `PrintStderr` to format values as `fmt.Print` does. Use
+`PrintfStdout` or `PrintfStderr` with a format string. Use `WriteStdout` or
+`WriteStderr` to write raw bytes. Each method writes to its named stream and
+returns the number of payload bytes written and an error. Check the returned
+error for stream write failures. A renderer failure also appears in `p.Err()`.
+The methods also work with pipe reporting or with reporting disabled.
 
-A partial text line can continue in the next call. If a line wraps or contains
+A partial line can continue in the next call. If a line wraps or contains
 terminal controls, the renderer can wait for a newline before it draws again.
-Use `\r\n` for line breaks on terminals in raw mode. When a custom writer
-wraps a stream, the renderer assumes that both streams share its terminal.
-With an `*os.File` writer, Windows recognizes duplicate console handles by
-their kernel object. Separate opens of the same console buffer can have
-different kernel objects. On OpenBSD and NetBSD, use the same `*os.File` for
-shared anonymous pipe output because these pipes have no unique file ID.
-If the writer has a `Flush() error` method, the renderer calls it after each
-display write so that messages appear in order.
+On a terminal in raw mode, use `\r\n` for line breaks.
 
-The writer must support ANSI cursor movement and UTF-8. A nil `Writer` uses
-`os.Stderr`. Setting `Options.Renderer` requests ANSI output even when the
-writer points to a file or pipe. `Width` and `Height` specify
-terminal dimensions in cells. Zero values use the current size of an `*os.File`
-terminal, or 80 columns by 24 rows if its size is unavailable. The display clips
-long labels and excess rows to fit. It reserves the last column and row.
-Labels cannot insert terminal commands: the renderer replaces control characters,
-line separators, direction controls, and invalid UTF-8 with `?`.
+When a custom writer wraps a stream, the renderer assumes that stdout and
+stderr both share its terminal. If the writer has a `Flush() error` method, the
+renderer calls it after each display write to keep messages in order.
 
-`Manual`, `RefreshInterval`, and `InitialDelay` also control the renderer.
-`Flush` redraws the tree. Renderer writes are synchronous and can block, including
-during `Close`. A renderer write error disables reporting and sets `Err`.
-Local rendering works on all platforms with a suitable writer; child progress
-pipes still require a supported Unix platform.
+On Windows, the renderer uses the kernel object to recognize duplicate console
+handles for an `*os.File` writer. Opening the same console buffer separately can
+give each handle a different kernel object. On OpenBSD and NetBSD, use the same
+`*os.File` for shared anonymous pipe output because these pipes lack a unique
+file ID.
 
 ### Run the combined example
 
-From the root directory of this repository, run:
+From the repository root, build and run the example on a supported Unix
+platform with `zpg` on `PATH`.
 
 ```sh
 go build -o /tmp/zpgo-demo ./examples/demo
 zpg --renderer tree /tmp/zpgo-demo
 ```
 
-The [combined example](examples/demo/main.go) runs `zpg --mock` as a subprocess
-and a Go worker through `ForkExec`. Both report progress under `GO demo` and
-write messages to stdout and stderr. The example requires `zpg` on `PATH` and
-a supported Unix platform.
+The program starts `zpg --mock` as a child process and uses `ForkExec` to start
+a Go worker. Both report progress under `GO demo` and write to stdout and
+stderr. See the [combined example](examples/demo/main.go).
 
 ### Child processes
 
-Use `Node.Spawn` to start a command with its own progress pipe. Configure an
-`exec.Cmd`, then call `Spawn` in place of `cmd.Start` or `cmd.Run`.
-For example, use this function with the reporter from the first example:
+On a supported Unix platform, use `Node.Spawn` to start a command with its
+own progress pipe. Configure an `exec.Cmd`, pass it to `Spawn`, then call
+`cmd.Wait` to wait for the child. The following function uses the reporter
+from the first example.
 
 ```go
 func runWorker(ctx context.Context, p *zpgo.Progress) error {
@@ -247,84 +245,87 @@ func runWorker(ctx context.Context, p *zpgo.Progress) error {
 }
 ```
 
-This function also needs the `context`, `os`, and `os/exec` imports. Replace
-`worker` and its arguments with your command. In a Go worker, create a new
-reporter with `zpgo.New`. Workers in other languages can use any compatible
-protocol library.
+Add the `context`, `os`, and `os/exec` imports. Replace `worker` and its
+arguments with your command. In a Go worker, call `zpgo.New` to create a
+reporter. In other languages, use a compatible protocol library.
 
-The child's root replaces the task in reports. The child's descendants appear
-below that task. If the child root name is empty, the local task name stays in
-use. Before the first complete child report, the local task state remains
-visible. After the child closes its pipe or exits, its last complete tree
-remains until you end the task. If a child report is invalid, the reporter
-closes that child's pipe and keeps its last valid tree.
+The reporter shows the local task state until the first complete child
+report. Then the child's root replaces the local task in reports. The
+child's descendants appear below that root. If the child's root name is
+empty, the reporter uses the local task name. If the child closes its pipe
+or exits, the reporter keeps its last complete tree until you end the task.
+If a child sends an invalid report, the reporter closes the child's pipe
+and keeps its last valid tree.
 
-Wait for the process to exit, then end its task. Process exit does not end the
-task or indicate success or failure in the progress report. When you end a task
-or close a reporter, the library closes its child progress pipes. The library
-does not wait for or terminate the processes.
+Wait for the process to exit, then end its task. Use the process exit status
+to check whether the command succeeded. Ending a task or closing a reporter
+closes its child progress pipes. Your program manages the child processes
+separately.
 
 Use a separate task for each process. Processes on different tasks can run at
-the same time, and child processes can start more child processes. If you
-attach a second process to the same active node, the method returns
+the same time. Child processes can start children of their own. After a
+process starts on a node, a second start on the same active node returns
 `ErrProcessAttached`, even after the first process exits. If a process fails
-to start, the node stays available.
+to start, you can reuse the node.
 
-Automatic updates collect child reports. With `Manual: true`, call `Flush`
-regularly while children run. The receiver and all reporters in the process
-tree must use the same `NameSize`.
+The reporter collects child reports during automatic updates. If you set
+`Manual: true`, call `Flush` regularly while children run. Use the same
+`NameSize` for the receiver and all reporters in the process tree.
 
-`Spawn` preserves the command's standard streams, context, directory, and
-existing `ExtraFiles`. It copies `Env` and `ExtraFiles` to start the command.
-It restores both fields before it returns. It sets `ZIG_PROGRESS` only in the
-child environment.
-Disabled, ended, and closed nodes still start processes, with `ZIG_PROGRESS`
-removed. Do not explicitly pass the upstream descriptor to children.
+`Spawn` preserves the command's standard streams, context, working directory,
+and existing `ExtraFiles`. It copies `Env` and `ExtraFiles` to start the
+command and restores both fields before it returns. It sets `ZIG_PROGRESS`
+only in the child's environment. If the node has ended or the reporter is
+disabled or closed, `Spawn` starts the process with `ZIG_PROGRESS` unset.
+Keep the upstream descriptor private to the parent.
 
 ### Fork and exec
 
-On the supported Unix platforms, `Node.ForkExec` has the same signature as
-`syscall.ForkExec`. It copies the process attributes and adds a private progress
-pipe. It returns a process ID (PID). Wait for the child to exit, then end its
-task.
+On a supported Unix platform, `Node.ForkExec` has the same signature as
+`syscall.ForkExec`. It copies the process attributes, adds a private progress
+pipe, and returns the child process ID (PID) on success. Wait for the child
+to exit, then end its task.
 
-The [combined example](examples/demo/main.go) shows how to start a Go worker
-with `ForkExec`, wait with `syscall.Wait4`, and check the exit status.
+For code that starts a Go worker with `ForkExec`, waits with `syscall.Wait4`,
+and checks the exit status, see the [combined example](examples/demo/main.go).
 
-Like `syscall.ForkExec`, `Node.ForkExec` does not search `PATH` for the executable.
-A nil environment is empty. To inherit the environment, pass `os.Environ()`.
-Omitted file descriptors are closed. To keep the standard streams, use
-`Files: []uintptr{0, 1, 2}`. Supply each environment key once because
-`syscall.ForkExec` does not remove duplicate keys.
+Pass the executable path to `Node.ForkExec`. Like `syscall.ForkExec`, it uses
+the path as supplied. Pass `os.Environ()` to inherit the environment. A nil
+`Env` supplies an empty environment. If the child has a progress pipe,
+`ForkExec` adds `ZIG_PROGRESS`. Supply each environment key once because
+`syscall.ForkExec` keeps duplicate keys. The child inherits the descriptors
+you list in `Files`. To keep the standard streams open, use
+`Files: []uintptr{0, 1, 2}`.
 
-The Go runtime does not support a raw `fork` followed by normal Go execution.
-To run a Go worker, fork and exec the current executable with a worker argument,
-then create a new reporter in the worker. Nested `Spawn` and `ForkExec` calls
-combine their progress trees. The parent's reporter and environment stay
-unchanged.
+To run a Go worker, use `ForkExec` to start a new instance of the current
+executable with a worker argument. Create a new reporter in the worker. The Go
+runtime requires an exec before the child can run Go code after a fork.
+Nested `Spawn` and `ForkExec` calls combine their progress trees. Each process
+has its own reporter and environment.
 
 ### API reference
 
-Call `zpgo.NewAuto()` for automatic output selection. Use
-`zpgo.New(zpgo.Options{...})` to configure a reporter with the options below.
-Both constructors return a reporter and an error. Use `p.Root()` to get the
-root task. See the [Go API documentation][api] for full signatures.
+Call `zpgo.NewAuto()` to select the output automatically. To configure a
+reporter, pass `zpgo.Options` to `zpgo.New`. Both constructors return a
+reporter and an error. For full signatures, see the [Go API documentation][api].
 
 | Option | Meaning |
 | --- | --- |
 | `RootName` | Root task name. |
-| `EstimatedTotalItems` | Root task item estimate. Zero means unknown. |
-| `File` | Writable pipe to use. If omitted, read `ZIG_PROGRESS`. |
-| `Renderer` | Local display when no pipe or environment channel is set. |
+| `EstimatedTotalItems` | Estimated root task total. Zero means unknown. |
+| `File` | Writable pipe. If nil, the reporter checks `ZIG_PROGRESS`. |
+| `Renderer` | Local display options. A nil value disables the display. |
 | `Disable` | Disable reporting. |
-| `Manual` | Disable automatic updates; use `Flush` to send or draw progress. |
+| `Manual` | Disable automatic updates. Use `Flush` to send or draw progress. |
 | `RefreshInterval` | Time between reports. Zero uses 80 ms. |
 | `InitialDelay` | Delay before the first report. Zero starts immediately. |
-| `NameSize` | Name size in bytes. Default: 120. Use 40 for published format. |
+| `NameSize` | Name size in bytes. The default is 120. |
 
-Timer durations must not be negative. `New` returns an error for invalid
-options or an unusable explicit `File`. A missing or unusable environment
-channel disables reporting without an error.
+Use zero or positive timer durations. `New` returns an error for invalid
+options or an unusable explicit `File` when reporting is enabled. If `File`
+is nil and `ZIG_PROGRESS` has an unusable value, `New` returns a disabled
+reporter with no error. If `ZIG_PROGRESS` is unset and both `File` and
+`Renderer` are nil, `New` returns a disabled reporter.
 
 | Reporter method | Action |
 | --- | --- |
@@ -335,17 +336,17 @@ channel disables reporting without an error.
 | `PrintfStdout()`, `PrintfStderr()` | Print with a format string. |
 | `WriteStdout()`, `WriteStderr()` | Write raw bytes to the named stream. |
 | `Err()` | Get the first permanent error from the progress pipe or renderer. |
-| `Close()` | Send a final report or clear the display, and free resources. |
+| `Close()` | Finish reporting and free resources. |
 
-Always close the reporter. Use `defer p.Close()` to release its resources when
-the function returns. Ending the root task also closes the reporter. Closing
-the reporter does not set completed counts to their totals.
-See [pipe handling](#platforms-and-pipe-handling) for report delivery and error
-handling.
+Use `defer p.Close()` to release the reporter's resources when the function
+returns. Ending the root task also closes the reporter. `Close` clears the
+display or tries to send a final report with the current completed counts.
+For report delivery and error handling, see
+[Platforms and pipe handling](#platforms-and-pipe-handling).
 
 | Node method | Action |
 | --- | --- |
-| `Start(name, total)` | Create a child task. Zero total means unknown. |
+| `Start(name, total)` | Create a child task. A total of zero means unknown. |
 | `Spawn(cmd)` | Start a command and collect its progress. |
 | `ForkExec(path, argv, attr)` | Fork and exec on supported Unix systems. |
 | `CompleteOne()` | Add one completed item. |
@@ -354,89 +355,95 @@ handling.
 | `SetEstimatedTotalItems(count)` | Set the estimated total. |
 | `IncreaseEstimatedTotalItems(count)` | Add to the estimated total. |
 | `SetName(name)` | Change the task name. |
-| `End()` | Remove this branch and complete one item in its parent. |
+| `End()` | Remove the branch and count the task as completed in its parent. |
 
-All task and reporter methods are safe for concurrent use. Repeated `End` calls
-and updates on ended nodes have no effect. `Spawn` and `ForkExec` still start
-processes on ended nodes. Do not copy a `Progress`. Copies of a `Node` value
-refer to the same task. Zero values are safe and disabled. Do not modify an
-`exec.Cmd` or its attributes while the command starts.
+All task and reporter methods are safe for concurrent use. Use a pointer to
+share a `Progress`. Copies of a `Node` value refer to the same task. The zero
+values of `Progress` and `Node` are safe and disabled. Repeated `End` calls and
+updates to ended nodes have no effect. `Spawn` and `ForkExec` can still start
+processes on ended nodes. Finish configuring an `exec.Cmd` and its attributes
+before starting the command.
 
 ## Technical details
 
 ### Protocol compatibility and limits
 
-Names use 120 bytes by default. Set `NameSize: 40` for the format in the
-[published specification][spec]. The formats are not wire compatible, and the
-protocol does not negotiate the name size. Use the same name size for the
-receiver and all child reporters.
+The default name size is 120 bytes. For the format in the published
+specification, set `NameSize: 40`. A receiver can read reports only if their
+name size matches its own. The protocol has no name size negotiation.
+Configure the same size on the receiver and all child reporters. See the
+[published specification][spec].
 
-Use one reporter per output pipe. Each report replaces the previous task tree.
-Multiple writers can overwrite each other's progress or mix packet bytes. Use
-`Spawn` or `ForkExec` to combine reports from separate processes through private
-pipes.
+Use one reporter per output pipe because each report replaces the previous task
+tree. Multiple writers can overwrite each other's progress or mix packet bytes.
+To combine reports from separate processes, use `Spawn` or `ForkExec`. These
+methods give each child process a private pipe.
 
-Names stop at the first NUL and are shortened to the configured byte size.
-Valid UTF-8 names are not split within a character. Go strings can also carry
-raw name bytes. Completed counts are limited to `2^32-1`. Totals are limited to
-`2^32-2` because Zig reserves the next value. The library reduces larger values
-to these limits. Completed counts can exceed totals.
+The library stops a name at the first NUL and truncates it to the configured
+byte limit. If the name is valid UTF-8, the library truncates it at a character
+boundary. Go strings can also carry raw name bytes.
 
-A report holds at most 253 nodes, including the root. When local capacity is
-full, `Start` returns a node whose updates have no effect. Local tasks have
-priority over imported child descendants. Ending tasks releases capacity.
+The library caps completed item counts at `2^32-1`. It caps estimated totals
+at `2^32-2` because Zig reserves the next value. A completed count can exceed
+the estimated total.
+
+A report holds up to 253 nodes, including the root. Local tasks take priority
+over descendants from child reports. When all 253 local slots are in use,
+`Start` returns a node whose updates have no effect. End tasks to free slots.
 Handles for ended tasks stay inactive.
 
 ### Platforms and pipe handling
 
-Pipe reporting supports Linux, macOS, FreeBSD, OpenBSD, NetBSD, and DragonFly
-BSD. On other platforms, the library disables reporting through `ZIG_PROGRESS`.
-If you supply an explicit `File` on those platforms, `New` returns
-`ErrUnsupported` unless you set `Disable: true`.
+On platforms without pipe support, `ZIG_PROGRESS` gives a disabled reporter.
+If you supply a `File` on one of those platforms with reporting enabled,
+`New` returns `ErrUnsupported`. Set `Disable: true` to create a disabled
+reporter with that `File`.
 
-`New` duplicates an explicit `File`. The caller still owns the original file.
-`New` sets the pipe to nonblocking mode, which also affects other copies of that
-descriptor. The library marks an inherited environment descriptor as
-close-on-exec but does not close it. While reporting is active, do not call
-`File.Fd` or change the pipe's blocking mode. These operations can make `Flush`
-and `Close` block on a full pipe.
+`New` duplicates a supplied `File`. The caller owns the original file. `New`
+also duplicates the descriptor from `ZIG_PROGRESS` and marks the original
+descriptor close-on-exec. The original stays open.
 
-`Flush` does not wait for pipe space. It returns `ErrWouldBlock` if the current
-tree could not be sent in full. Try again later. The library finishes partial
-packets before it sends newer packets. A permanent write error disables
-reporting. Use `Err` to get that error.
+`New` sets the pipe to nonblocking mode. This affects all copies of that
+descriptor. Keep the pipe in nonblocking mode while reporting is active.
+Changing the mode or calling `File.Fd` can make `Flush` and `Close` block on a
+full pipe.
 
-`Close` tries to send a final report. It returns `ErrWouldBlock` if the pipe is
-still full. Final delivery is not guaranteed. If your application needs to
-deliver the report, retry `Flush` while the receiver is active before you close
-the reporter.
+`Flush` returns `ErrWouldBlock` when the pipe has too little space for the
+full report. Retry later. The reporter finishes partial packets before it
+sends newer packets. A permanent write error disables reporting. Use `Err`
+to get that error.
 
-[api]: https://pkg.go.dev/github.com/asciimoth/zpgo
-[spec]: https://andrewkelley.me/post/zig-new-cli-progress-bar-explained.html#the-zig-progress-protocol-specification
-[zpg]: https://github.com/asciimoth/zpg
-[zppy]: https://github.com/asciimoth/zppy
-[zprs]: https://github.com/asciimoth/zprs
-[zpjs]: https://github.com/asciimoth/zpjs
-[issues]: https://github.com/asciimoth/zpgo/issues
-[pulls]: https://github.com/asciimoth/zpgo/pulls
-[topic]: https://github.com/topics/zig-progress-protocol
+`Close` tries to send the final report and returns `ErrWouldBlock` if the
+pipe has too little space. If your application needs to send the final report,
+retry `Flush` while the receiver is active. Close the reporter after `Flush`
+succeeds.
 
 ## Tests
 
-Run `just test-race` for the test suite with the race detector, and `just coverage`
-for a statement coverage report. Tests include malformed child packets, partial
-reports, unsafe terminal labels, tree limits, output errors, and resource cleanup.
+Run `just test-race` to test with the race detector. Run `just coverage` to
+get a statement coverage report. Tests cover malformed child packets, partial
+reports, unsafe terminal labels, tree limits, output errors, and resource
+cleanup.
 
-Run `just test-fuzz 30s` to fuzz each input boundary for 30 seconds with two workers.
+Run `just test-fuzz 30s` to fuzz each target for 30 seconds with two workers.
 The six targets cover packet decoding, name truncation, label rendering, tree
-validation, decoded report rendering, and fragmented reports through real pipes.
-The pipe target requires a supported Unix platform. Fuzz seeds also run as part
-of the normal test suite. Failed fuzz inputs are saved in `testdata/fuzz` so they
-can be kept as regression cases.
+validation, decoded report rendering, and fragmented reports through real
+pipes. The pipe target requires a supported Unix platform.
+
+The normal test suite also runs the fuzz seeds. The fuzzer saves inputs
+that cause failures in `testdata/fuzz` so you can reproduce the failures.
+
+## Share your project
+
+To help track use of the Zig progress protocol outside the Zig toolchain, share
+a link to your project in an [issue][issues] or [pull request][pulls].
+
+To help people find related projects, use the `zig-progress-protocol` tag on
+other platforms. On GitHub, add the [`zig-progress-protocol` topic][topic].
 
 ## License
 
-Files in this repository are distributed under the [CC0 1.0 Universal license](LICENSE).
+This repository uses the [CC0 1.0 Universal license](LICENSE).
 
 <!-- markdownlint-disable MD033 -->
 <p xmlns:dct="http://purl.org/dc/terms/">
@@ -454,3 +461,13 @@ Files in this repository are distributed under the [CC0 1.0 Universal license](L
   <span property="dct:title">zpgo</span>.
 </p>
 <!-- markdownlint-enable MD033 -->
+
+[api]: https://pkg.go.dev/github.com/asciimoth/zpgo
+[spec]: https://andrewkelley.me/post/zig-new-cli-progress-bar-explained.html#the-zig-progress-protocol-specification
+[zpg]: https://github.com/asciimoth/zpg
+[zppy]: https://github.com/asciimoth/zppy
+[zprs]: https://github.com/asciimoth/zprs
+[zpjs]: https://github.com/asciimoth/zpjs
+[issues]: https://github.com/asciimoth/zpgo/issues
+[pulls]: https://github.com/asciimoth/zpgo/pulls
+[topic]: https://github.com/topics/zig-progress-protocol
