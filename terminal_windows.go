@@ -2,12 +2,13 @@ package zpgo
 
 import (
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/term"
 )
 
 var compareObjectHandles = windows.NewLazySystemDLL("kernelbase.dll").NewProc("CompareObjectHandles")
+var ntQueryObject = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtQueryObject")
 
 func isOutputTerminal(fd uintptr) bool {
 	var mode uint32
@@ -16,11 +17,21 @@ func isOutputTerminal(fd uintptr) bool {
 	if windows.GetConsoleMode(handle, &mode) != nil || mode&ansi != ansi {
 		return false
 	}
-	// An empty console write checks for a writable screen buffer without
-	// moving the cursor. Input handles can have the same mode bits.
-	var char uint16
-	var written uint32
-	return windows.WriteConsole(handle, &char, 0, &written, nil) == nil
+	// Input handles can have the same mode bits as output handles.
+	var screen windows.ConsoleScreenBufferInfo
+	if windows.GetConsoleScreenBufferInfo(handle, &screen) != nil {
+		return false
+	}
+	// An empty console write can succeed on a read-only handle. Query the
+	// access granted to this handle without changing the screen buffer.
+	const objectBasicInformation = 0
+	var info struct { // PUBLIC_OBJECT_BASIC_INFORMATION
+		attributes, grantedAccess, handleCount, pointerCount uint32
+		reserved                                             [10]uint32
+	}
+	status, _, _ := ntQueryObject.Call(fd, objectBasicInformation,
+		uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), 0)
+	return status == 0 && info.grantedAccess&windows.FILE_WRITE_DATA != 0
 }
 
 func sameOutputFile(a, b *os.File, infoA, infoB os.FileInfo) bool {
@@ -28,15 +39,14 @@ func sameOutputFile(a, b *os.File, infoA, infoB os.FileInfo) bool {
 	if mode&(os.ModeNamedPipe|os.ModeCharDevice) == 0 {
 		return os.SameFile(infoA, infoB)
 	}
-	// Windows file IDs do not distinguish pipes or character devices.
-	// Separate console handles can still write to the same screen.
-	shared := true
+	// Pipes and console buffers can have identical file IDs. Duplicated
+	// handles refer to the same kernel object, even with different access.
+	var shared bool
 	inspectDescriptor(a, func(first uintptr) {
 		inspectDescriptor(b, func(second uintptr) {
-			if mode&os.ModeCharDevice != 0 && term.IsTerminal(int(first)) && term.IsTerminal(int(second)) {
-				return
-			}
-			if compareObjectHandles.Find() == nil {
+			if first == second {
+				shared = true
+			} else if compareObjectHandles.Find() == nil {
 				same, _, _ := compareObjectHandles.Call(first, second)
 				shared = same != 0
 			}

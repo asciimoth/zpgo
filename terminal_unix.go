@@ -4,6 +4,7 @@ package zpgo
 
 import (
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -20,6 +21,15 @@ func isOutputTerminal(fd uintptr) bool {
 }
 
 func sameOutputFile(a, b *os.File, infoA, infoB os.FileInfo) bool {
+	// OpenBSD and NetBSD leave both identity fields zero for anonymous
+	// pipes. SameFile would match every such pipe. sharesOutput already
+	// handles writes through the same *os.File.
+	if infoA.Mode()&os.ModeNamedPipe != 0 {
+		stat := infoA.Sys().(*syscall.Stat_t)
+		if stat.Dev == 0 && stat.Ino == 0 {
+			return false
+		}
+	}
 	if os.SameFile(infoA, infoB) {
 		return true
 	}

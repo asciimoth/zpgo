@@ -190,6 +190,10 @@ A partial text line can continue in the next call. If a line wraps or contains
 terminal controls, the renderer can wait for a newline before it draws again.
 Use `\r\n` for line breaks on terminals in raw mode. When a custom writer
 wraps a stream, the renderer assumes that both streams share its terminal.
+With an `*os.File` writer, Windows recognizes duplicate console handles by
+their kernel object. Separate opens of the same console buffer can have
+different kernel objects. On OpenBSD and NetBSD, use the same `*os.File` for
+shared anonymous pipe output because these pipes have no unique file ID.
 If the writer has a `Flush() error` method, the renderer calls it after each
 display write so that messages appear in order.
 

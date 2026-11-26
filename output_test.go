@@ -105,7 +105,8 @@ func TestRedirectedOutput(t *testing.T) {
 }
 
 func TestBlockedOutputAllowsRefresh(t *testing.T) {
-	p := localReporter(t, outputFile(t), Options{Manual: true})
+	_, display := outputPipe(t)
+	p := localReporter(t, display, Options{Manual: true})
 	reader, writer := outputPipe(t)
 	written := make(chan struct{})
 	go func() {

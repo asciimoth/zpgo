@@ -5,17 +5,25 @@ import (
 	"os"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // A small kernel pipe forces short writes, even on hosts with large defaults.
 func smallPipeReporter(t *testing.T) (*Progress, *os.File) {
 	t.Helper()
 	p, r := testReporter(t, Options{Manual: true, RootName: "original"})
-	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(p.out.fd), syscall.F_SETPIPE_SZ, 4096)
-	if errno != 0 {
-		t.Fatal(errno)
+	capacity, err := unix.FcntlInt(uintptr(p.out.fd), unix.F_SETPIPE_SZ, os.Getpagesize())
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i := 0; i < 60; i++ {
+	// The kernel rounds the capacity up to at least one page. Build a
+	// valid packet that exceeds the actual capacity of the empty pipe.
+	nodes := capacity/(9+p.nameSize) + 1
+	if nodes > MaxNodes {
+		t.Skipf("all valid packets fit in the minimum pipe capacity of %d bytes", capacity)
+	}
+	for i := 1; i < nodes; i++ {
 		p.Root().Start("task", 1)
 	}
 	return p, r
@@ -67,7 +75,8 @@ func TestPartialWrites(t *testing.T) {
 			}
 		}
 		drain()
-		packetSize := 1 + 61*129
+		nodes := len(p.nodes)
+		packetSize := 1 + nodes*(9+p.nameSize)
 		wantPackets := 1
 		if changed {
 			wantPackets = 2
@@ -76,12 +85,12 @@ func TestPartialWrites(t *testing.T) {
 			t.Fatalf("stream size %d, want %d", len(stream), packetSize*wantPackets)
 		}
 		for i := 0; i < wantPackets; i++ {
-			records, ok := decode(stream[i*packetSize:(i+1)*packetSize], 120)
+			records, ok := decode(stream[i*packetSize:(i+1)*packetSize], p.nameSize)
 			want := "original"
 			if i == 1 {
 				want = "latest"
 			}
-			if !ok || len(records) != 61 || records[0].name != want {
+			if !ok || len(records) != nodes || records[0].name != want {
 				t.Fatal("partial writes damaged frame boundaries")
 			}
 		}

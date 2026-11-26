@@ -26,7 +26,18 @@ func TestWindowsOutputTerminal(t *testing.T) {
 	if handle == windows.InvalidHandle {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(handle)
+	display := os.NewFile(fd, "private screen buffer")
+	defer display.Close()
+
+	active, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	renderer := newTreeRenderer(RendererOptions{Writer: display})
+	if renderer.sharesOutput(active) {
+		t.Fatal("private and active screen buffers share output")
+	}
 
 	if err := windows.SetConsoleMode(handle, windows.ENABLE_PROCESSED_OUTPUT); err != nil {
 		t.Fatal(err)
@@ -49,7 +60,11 @@ func TestWindowsOutputTerminal(t *testing.T) {
 	if err := windows.DuplicateHandle(process, handle, process, &readOnly, windows.GENERIC_READ, false, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(readOnly)
+	alias := os.NewFile(uintptr(readOnly), "read-only duplicate")
+	defer alias.Close()
+	if !renderer.sharesOutput(alias) {
+		t.Fatal("duplicate handle lost its screen buffer identity")
+	}
 	var mode uint32
 	if err := windows.GetConsoleMode(readOnly, &mode); err != nil || mode&ansi != ansi {
 		t.Fatalf("read-only screen buffer mode = %#x, error = %v", mode, err)

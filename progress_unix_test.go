@@ -9,12 +9,15 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func testReporter(t *testing.T, opts Options) (*Progress, *os.File) {
@@ -195,11 +198,20 @@ func TestDisabledAndOptions(t *testing.T) {
 	if stat, _ := file.Stat(); stat.Size() != 0 {
 		t.Fatal("wrote to ordinary file")
 	}
-	r, w, err := os.Pipe()
+	// An anonymous pipe can be bidirectional. Open a FIFO with explicit access.
+	path := filepath.Join(t.TempDir(), "fifo")
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
+	w, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer w.Close()
 	if _, err := New(Options{File: r}); err == nil {
 		t.Fatal("accepted read-only pipe")

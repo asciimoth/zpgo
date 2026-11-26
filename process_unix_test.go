@@ -38,11 +38,20 @@ func helperEnv(mode string) []string {
 	return append(env, "ZPGO_TEST_HELPER="+mode, "ZPGO_TEST_DEPTH="+strconv.Itoa(depth+1), "GORACE=atexit_sleep_ms=0")
 }
 
+func testExecutable(t *testing.T) string {
+	t.Helper()
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func helperCommand(t *testing.T, mode string) *exec.Cmd {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcessHelper$")
+	cmd := exec.CommandContext(ctx, testExecutable(t), "-test.run=^TestProcessHelper$")
 	cmd.Env = helperEnv(mode)
 	return cmd
 }
@@ -97,12 +106,17 @@ func runHelper(mode string) error {
 			return err
 		}
 		extra.Close()
-		cwd, err := os.Getwd()
+		cwd, err := os.Stat(".")
 		if err != nil {
 			return err
 		}
-		if cwd != os.Getenv("ZPGO_DIR") {
-			return fmt.Errorf("directory = %s", cwd)
+		dir := os.Getenv("ZPGO_DIR")
+		want, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(cwd, want) {
+			return fmt.Errorf("child working directory differs from %q", dir)
 		}
 	}
 	size, _ := strconv.Atoi(os.Getenv("ZPGO_NAME_SIZE"))
@@ -623,7 +637,7 @@ func TestSpawnDefaultEnvironment(t *testing.T) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSpawnDefaultEnvironment$")
+	cmd := exec.CommandContext(ctx, testExecutable(t), "-test.run=^TestSpawnDefaultEnvironment$")
 	cmd.Dir = t.TempDir()
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
@@ -638,12 +652,13 @@ func TestSpawnDefaultEnvironment(t *testing.T) {
 	}
 }
 
-func TestSpawnRejectsEnvironmentSetupError(t *testing.T) {
+func TestSpawnFromRemovedDirectory(t *testing.T) {
 	const key = "ZPGO_TEST_REMOVED_CWD"
+	exe := testExecutable(t)
 	if os.Getenv(key) != "1" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSpawnRejectsEnvironmentSetupError$")
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSpawnFromRemovedDirectory$")
 		cmd.Env = append(os.Environ(), key+"=1", "GORACE=atexit_sleep_ms=0")
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("environment setup: %v\n%s", err, output)
@@ -666,24 +681,24 @@ func TestSpawnRejectsEnvironmentSetupError(t *testing.T) {
 	if err := os.Remove(dir); err != nil {
 		t.Skipf("cannot remove current directory: %v", err)
 	}
-	for _, spawn := range []bool{false, true} {
-		cmd := exec.Command(os.Args[0], "-test.run=^$")
-		cmd.Dir = "."
-		if spawn {
-			err = n.Spawn(cmd)
-		} else {
-			err = cmd.Start()
-		}
-		if cmd.Process != nil {
-			_ = cmd.Wait()
-			t.Fatalf("spawn=%v: started despite failure to determine PWD", spawn)
-		}
-		if err == nil {
-			t.Fatalf("spawn=%v: lost environment setup error", spawn)
-		}
-		if cmd.Env != nil || n.s.child != nil {
-			t.Fatal("failed environment setup changed the command or attached a child")
-		}
+	// Some systems can still resolve "." after the directory is removed.
+	control := exec.Command(exe, "-test.run=^$")
+	control.Dir = "."
+	startErr := control.Start()
+	if startErr == nil {
+		defer control.Wait()
+	}
+	cmd := exec.Command(exe, "-test.run=^$")
+	cmd.Dir = "."
+	spawnErr := n.Spawn(cmd)
+	if spawnErr == nil {
+		defer cmd.Wait()
+	}
+	if (spawnErr == nil) != (startErr == nil) {
+		t.Fatalf("Spawn returned %v, Cmd.Start returned %v", spawnErr, startErr)
+	}
+	if cmd.Env != nil || (spawnErr != nil && (cmd.Process != nil || n.s.child != nil)) {
+		t.Fatal("environment setup changed the command or left a failed child attached")
 	}
 }
 
@@ -700,7 +715,7 @@ func TestZpgCompatibility(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			logPath := filepath.Join(t.TempDir(), "progress.log")
-			cmd := exec.CommandContext(ctx, zpg, "--test", "--test-output", logPath, os.Args[0], "-test.run=^TestProcessHelper$")
+			cmd := exec.CommandContext(ctx, zpg, "--test", "--test-output", logPath, testExecutable(t), "-test.run=^TestProcessHelper$")
 			cmd.Env = append(childEnv(helperEnv(mode), -1), "ZPGO_ZPG="+zpg)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
