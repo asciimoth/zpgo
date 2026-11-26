@@ -61,17 +61,17 @@ func main() {
 }
 
 func run() error {
-    p, err := zpgo.New(zpgo.Options{
-        RootName:            "build",
-        EstimatedTotalItems: 2,
-    })
+    p, err := zpgo.NewAuto()
     if err != nil {
         return err
     }
     defer p.Close()
+    root := p.Root()
+    root.SetName("build")
+    root.SetEstimatedTotalItems(2)
 
     for _, name := range []string{"assets", "code"} {
-        task := p.Root().Start(name, 10)
+        task := root.Start(name, 10)
         for i := 0; i < 10; i++ {
             time.Sleep(100 * time.Millisecond) // Replace with one item of work.
             task.CompleteOne()
@@ -82,12 +82,14 @@ func run() error {
 }
 ```
 
-With `zpg` on `PATH`, build and run the program:
+Build and run the program in a terminal to see the local tree.
 
 ```sh
 go build -o progress-demo .
-zpg ./progress-demo
+./progress-demo
 ```
+
+To send the same tree to a parent, run `zpg ./progress-demo`.
 
 Each task can start child tasks. `End` removes the task and its descendants.
 It then completes one item in the parent task. Do not also call the parent's
@@ -95,9 +97,32 @@ It then completes one item in the parent task. Do not also call the parent's
 can return before the task is complete. Ending a task does not indicate success
 or failure.
 
-By default, the library disables reporting without a usable `ZIG_PROGRESS`
-channel. Task updates then have no effect. The library prints only if the caller
-explicitly enables the local renderer described below.
+`NewAuto` checks these conditions in order and uses the first match.
+
+| Condition | Progress output |
+| --- | --- |
+| `ZIG_PROGRESS` names a usable pipe | Send reports to the parent pipe. |
+| `ZIG_PROGRESS` is set to any other value | Disabled. |
+| `ZPG_NO_PROGRESS=1` | Skip the local display. |
+| stderr is a usable terminal | Draw the local tree on stderr. |
+| stdout is a usable terminal | Draw the local tree on stdout. |
+| Neither stream is a usable terminal | Disabled. |
+
+`NewAuto` skips read-only Unix and Windows terminals. It uses a Windows console
+only if processed output and virtual terminal processing are both enabled.
+The stdout and stderr methods work in all of these cases.
+
+Run the [NewAuto example](examples/auto/main.go) from the repository root in a
+terminal. It updates two tasks and prints messages to stdout and stderr.
+
+```sh
+just run-auto
+just run-auto-zpg
+```
+
+`just run-auto` draws the tree locally. `just run-auto-zpg` sends progress to
+`zpg`, which draws the tree. The second recipe requires `zpg` on `PATH` and a
+supported Unix platform.
 
 ### Render progress in a root process
 
@@ -133,14 +158,14 @@ a known total.
 
 Set `UNICODE_PROGRESS_BAR=true` to use Fira Code bars and spinners, as in `zpg`.
 This requires Fira Code or a font with the same progress characters. Only the
-exact value `true` enables this style; other values use ASCII. The renderer reads
-the value when `New` creates it.
+exact value `true` enables this style. Other values select ASCII bars and
+spinners. The renderer reads the value at startup.
 
 ```sh
 UNICODE_PROGRESS_BAR=true go run ./examples/render
 ```
 
-Rendering is an explicit choice. It starts only if `File` is nil,
+With `New`, local rendering starts only if `Renderer` is set, `File` is nil,
 `ZIG_PROGRESS` is **absent**, and `Disable` is false. An empty, invalid, or closed
 environment channel does not enable the renderer. A supplied pipe always takes
 priority. A nil `Renderer` keeps the existing behavior.
@@ -169,8 +194,8 @@ If the writer has a `Flush() error` method, the renderer calls it after each
 display write so that messages appear in order.
 
 The writer must support ANSI cursor movement and UTF-8. A nil `Writer` uses
-`os.Stderr`. No terminal check is made, so callers must omit `Renderer` when
-output is redirected and ANSI output is unwanted. `Width` and `Height` specify
+`os.Stderr`. Setting `Options.Renderer` requests ANSI output even when the
+writer points to a file or pipe. `Width` and `Height` specify
 terminal dimensions in cells. Zero values use the current size of an `*os.File`
 terminal, or 80 columns by 24 rows if its size is unavailable. The display clips
 long labels and excess rows to fit. It reserves the last column and row.
@@ -276,8 +301,10 @@ unchanged.
 
 ### API reference
 
-Call `zpgo.New(zpgo.Options{...})` to create a reporter, then use `p.Root()` to
-get its root task. See the [Go API documentation][api] for full signatures.
+Call `zpgo.NewAuto()` for automatic output selection. Use
+`zpgo.New(zpgo.Options{...})` to configure a reporter with the options below.
+Both constructors return a reporter and an error. Use `p.Root()` to get the
+root task. See the [Go API documentation][api] for full signatures.
 
 | Option | Meaning |
 | --- | --- |

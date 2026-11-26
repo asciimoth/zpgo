@@ -1,5 +1,9 @@
 // Package zpgo reports task trees through the Zig progress protocol.
 //
+// [NewAuto] uses the parent progress pipe when ZIG_PROGRESS is set. An unusable
+// pipe disables reporting. Without a parent, NewAuto checks stderr, then
+// stdout, for a terminal to draw on. ZPG_NO_PROGRESS=1 skips the local display.
+//
 // New reads the ZIG_PROGRESS environment variable. Without a usable channel,
 // reporting is disabled by default. Set Options.Renderer to draw a local task
 // tree when ZIG_PROGRESS is absent and no explicit pipe is supplied. Use the

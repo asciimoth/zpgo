@@ -17,7 +17,8 @@ import (
 // Use the Progress output methods for other writes to the same terminal.
 // Direct writes from the caller or its children can disrupt the display.
 // UNICODE_PROGRESS_BAR=true selects Fira Code bars and spinners, as in zpg.
-// The value is read when New creates the renderer. All other values use ASCII.
+// The renderer reads the value at startup. Other values select ASCII bars
+// and spinners.
 // Fira Code output requires a font with the same progress characters.
 type RendererOptions struct {
 	// Writer receives the display. Nil uses os.Stderr. The reporter does not
@@ -56,6 +57,19 @@ func newTreeRenderer(opts RendererOptions) *treeRenderer {
 		opts.Writer = os.Stderr
 	}
 	return &treeRenderer{opts: opts, fira: os.Getenv("UNICODE_PROGRESS_BAR") == "true"}
+}
+
+func newTerminalRenderer() *treeRenderer {
+	for _, stream := range []*os.File{os.Stderr, os.Stdout} {
+		var terminal bool
+		inspectDescriptor(stream, func(fd uintptr) {
+			terminal = isOutputTerminal(fd)
+		})
+		if terminal {
+			return newTreeRenderer(RendererOptions{Writer: stream})
+		}
+	}
+	return nil
 }
 
 // Query the descriptor without changing the file's blocking mode. If the

@@ -73,10 +73,24 @@ type Progress struct {
 	lastSnapshot    []byte
 }
 
+// NewAuto creates a reporter with the default update interval and name size.
+// If ZIG_PROGRESS is set, NewAuto uses the parent pipe. An unusable pipe
+// disables reporting. Without a parent, NewAuto checks stderr, then stdout,
+// for a terminal to draw on. It skips read-only Unix and Windows terminals.
+// Windows consoles also need processed output and virtual terminal processing.
+// ZPG_NO_PROGRESS=1 disables the local display.
+func NewAuto() (*Progress, error) {
+	return newProgress(Options{}, os.Getenv("ZPG_NO_PROGRESS") != "1")
+}
+
 // New creates a reporter. A missing or unusable environment channel disables
 // reporting without an error, unless Renderer is set and ZIG_PROGRESS is absent.
 // Invalid options or an unusable explicit File return an error.
 func New(opts Options) (*Progress, error) {
+	return newProgress(opts, false)
+}
+
+func newProgress(opts Options, autoRender bool) (*Progress, error) {
 	if opts.NameSize == 0 {
 		opts.NameSize = DefaultNameSize
 	}
@@ -106,6 +120,8 @@ func New(opts Options) (*Progress, error) {
 			}
 		} else if opts.Renderer != nil {
 			p.renderer = newTreeRenderer(*opts.Renderer)
+		} else if autoRender {
+			p.renderer = newTerminalRenderer()
 		}
 	}
 	if p.out == nil && p.renderer == nil {

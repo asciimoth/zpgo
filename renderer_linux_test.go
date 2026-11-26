@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 	"testing"
 
@@ -33,6 +34,83 @@ func openTestTerminal(t *testing.T) *os.File {
 	}
 	t.Cleanup(func() { _ = slave.Close() })
 	return slave
+}
+
+func TestNewAutoTerminal(t *testing.T) {
+	stdoutTTY, stderrTTY := openTestTerminal(t), openTestTerminal(t)
+	openStderr := func(mode int) *os.File {
+		t.Helper()
+		f, err := os.OpenFile(stderrTTY.Name(), mode|syscall.O_NOCTTY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+	readOnly, writeOnly := openStderr(os.O_RDONLY), openStderr(os.O_WRONLY)
+	ioctlOnly := openStderr(unix.O_ACCMODE) // Linux access mode 3 permits only ioctl calls.
+	file := outputFile(t)
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	withoutProgressEnv(t)
+
+	for _, tc := range []struct {
+		name           string
+		stdout, stderr *os.File
+		optOut         string
+		wantDisplay    *os.File
+	}{
+		{"redirected", file, file, "", nil},
+		{"null device", stdoutTTY, null, "", stdoutTTY},
+		{"stdout", stdoutTTY, file, "", stdoutTTY},
+		{"read-only stderr", stdoutTTY, readOnly, "", stdoutTTY},
+		{"read-only terminal only", file, readOnly, "", nil},
+		{"ioctl-only stderr", stdoutTTY, ioctlOnly, "", stdoutTTY},
+		{"stderr", file, writeOnly, "", writeOnly},
+		{"both", stdoutTTY, stderrTTY, "", stderrTTY},
+		{"opt out", stdoutTTY, stderrTTY, "1", nil},
+		{"other opt out value", stdoutTTY, stderrTTY, "true", stderrTTY},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureStreams(t, tc.stdout, tc.stderr)
+			t.Setenv("ZPG_NO_PROGRESS", tc.optOut)
+			p, err := NewAuto()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			if err := p.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if p.Enabled() != (tc.wantDisplay != nil) {
+				t.Fatalf("expected display on %v", tc.wantDisplay)
+			}
+			if tc.wantDisplay != nil {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				if p.renderer == nil || p.renderer.opts.Writer != tc.wantDisplay {
+					t.Errorf("expected display on %s", tc.wantDisplay.Name())
+				}
+			}
+		})
+	}
+
+	captureStreams(t, stdoutTTY, stderrTTY)
+	t.Setenv("ZPG_NO_PROGRESS", "")
+	for _, parent := range []string{"", "invalid", strconv.Itoa(int(file.Fd()))} {
+		t.Setenv("ZIG_PROGRESS", parent)
+		p, err := NewAuto()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Enabled() {
+			t.Errorf("unusable parent %q enabled local rendering", parent)
+		}
+		_ = p.Close()
+	}
 }
 
 func TestRendererControllingTerminalAlias(t *testing.T) {

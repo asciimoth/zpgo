@@ -214,6 +214,30 @@ func TestDisabledAndOptions(t *testing.T) {
 	}
 }
 
+func TestNewAutoReportsToParent(t *testing.T) {
+	for _, optOut := range []string{"0", "1"} {
+		t.Run("ZPG_NO_PROGRESS="+optOut, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			t.Setenv("ZIG_PROGRESS", strconv.Itoa(int(w.Fd())))
+			t.Setenv("ZPG_NO_PROGRESS", optOut)
+			p, err := NewAuto()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			// The default timer must send the report without a call to Flush.
+			if got := readPacket(t, r, DefaultNameSize); len(got) != 1 || got[0].parent != 255 {
+				t.Fatalf("expected a root record, got %v", got)
+			}
+		})
+	}
+}
+
 func TestEnvironmentChannel(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {

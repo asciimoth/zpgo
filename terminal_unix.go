@@ -6,7 +6,18 @@ import (
 	"os"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
+
+func isOutputTerminal(fd uintptr) bool {
+	if !term.IsTerminal(int(fd)) {
+		return false
+	}
+	// A terminal opened for input or ioctl calls also passes IsTerminal.
+	flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
+	mode := flags & unix.O_ACCMODE
+	return err == nil && (mode == unix.O_WRONLY || mode == unix.O_RDWR)
+}
 
 func sameOutputFile(a, b *os.File, infoA, infoB os.FileInfo) bool {
 	if os.SameFile(infoA, infoB) {

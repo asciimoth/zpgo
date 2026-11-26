@@ -9,6 +9,20 @@ import (
 
 var compareObjectHandles = windows.NewLazySystemDLL("kernelbase.dll").NewProc("CompareObjectHandles")
 
+func isOutputTerminal(fd uintptr) bool {
+	var mode uint32
+	const ansi = windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING
+	handle := windows.Handle(fd)
+	if windows.GetConsoleMode(handle, &mode) != nil || mode&ansi != ansi {
+		return false
+	}
+	// An empty console write checks for a writable screen buffer without
+	// moving the cursor. Input handles can have the same mode bits.
+	var char uint16
+	var written uint32
+	return windows.WriteConsole(handle, &char, 0, &written, nil) == nil
+}
+
 func sameOutputFile(a, b *os.File, infoA, infoB os.FileInfo) bool {
 	mode := infoA.Mode()
 	if mode&(os.ModeNamedPipe|os.ModeCharDevice) == 0 {

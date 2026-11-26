@@ -18,6 +18,19 @@ run:
 run-output:
     env -u ZIG_PROGRESS go run ./examples/output
 
+# Show the NewAuto example with a local progress tree.
+run-auto:
+    env -u ZIG_PROGRESS go run ./examples/auto
+
+# Send progress from the NewAuto example to zpg.
+run-auto-zpg:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    demo_dir="$(mktemp -d)"
+    trap 'rm -rf "$demo_dir"' EXIT
+    go build -o "$demo_dir/auto" ./examples/auto
+    zpg "$demo_dir/auto"
+
 # Run all package tests. Extra arguments go to go test.
 [positional-arguments]
 test *args:
