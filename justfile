@@ -14,6 +14,10 @@ run:
     go build -o "$demo_dir/demo" ./examples/demo
     zpg --renderer tree "$demo_dir/demo"
 
+# Show a local progress tree below concurrent stdout and stderr messages.
+run-output:
+    env -u ZIG_PROGRESS go run ./examples/output
+
 # Run all package tests. Extra arguments go to go test.
 [positional-arguments]
 test *args:

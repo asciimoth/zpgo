@@ -148,8 +148,9 @@ func (p *Progress) Enabled() bool {
 	return p.out != nil || p.renderer != nil
 }
 
-// Err returns the first permanent output error, if any. Such an error disables
-// the reporter. A full pipe is temporary and does not set Err.
+// Err returns the first permanent error from the progress pipe or renderer.
+// Such an error disables reporting. A full pipe or a failed write to a
+// standard stream does not set Err.
 func (p *Progress) Err() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -468,3 +468,25 @@ func TestSnapshotChildCapacityAndEmptyName(t *testing.T) {
 		t.Fatal("ended child tree retained")
 	}
 }
+
+func TestOutputWithProgressPipe(t *testing.T) {
+	stdout, stderr := outputFile(t), outputFile(t)
+	captureStreams(t, stdout, stderr)
+	p, pipe := testReporter(t, Options{Manual: true, RootName: "build", Renderer: &RendererOptions{}})
+	if _, err := p.PrintStdout("result\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.WriteStderr([]byte("diagnostic\n")); err != nil {
+		t.Fatal(err)
+	}
+	records := flushRead(t, p, pipe)
+	if len(records) != 1 || records[0].name != "build" {
+		t.Fatalf("progress packet = %+v", records)
+	}
+	if got := fileOutput(t, stdout); got != "result\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	if got := fileOutput(t, stderr); got != "diagnostic\n" {
+		t.Fatalf("stderr = %q", got)
+	}
+}

@@ -6,22 +6,23 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 	"golang.org/x/term"
 )
 
 // RendererOptions configures the optional local task tree display. The output
-// must support ANSI cursor movement and UTF-8. The caller must give the renderer
-// exclusive access to the terminal until Close returns. This includes writes
-// from child processes and writes through other descriptors for that terminal.
-// Start on an empty line. The renderer does not combine progress with logs.
+// must support ANSI cursor movement and UTF-8. Start on an empty line.
+// Use the Progress output methods for other writes to the same terminal.
+// Direct writes from the caller or its children can disrupt the display.
 // UNICODE_PROGRESS_BAR=true selects Fira Code bars and spinners, as in zpg.
 // The value is read when New creates the renderer. All other values use ASCII.
 // Fira Code output requires a font with the same progress characters.
 type RendererOptions struct {
 	// Writer receives the display. Nil uses os.Stderr. The reporter does not
 	// close Writer. Writes are synchronous and must not call reporter methods.
+	// If Writer has a Flush() error method, the renderer calls it after each write.
 	// No terminal check is made: setting Renderer explicitly requests ANSI output.
 	Writer io.Writer
 	// Width and Height are terminal dimensions in cells. Zero uses the current
@@ -31,10 +32,23 @@ type RendererOptions struct {
 }
 
 type treeRenderer struct {
-	opts  RendererOptions
-	lines int
-	tick  uint64
-	fira  bool
+	opts           RendererOptions
+	lines          int
+	tick           uint64
+	fira           bool
+	records        []record
+	frame          treeFrame
+	partial        []byte
+	waitForNewline bool
+	afterNewline   bool
+	// Column to restore on the output line above the visible frame.
+	outputColumn int
+}
+
+// Reuse the formatted frame between progress updates while its dimensions fit.
+type treeFrame struct {
+	text                string
+	lines, width, limit int
 }
 
 func newTreeRenderer(opts RendererOptions) *treeRenderer {
@@ -44,19 +58,29 @@ func newTreeRenderer(opts RendererOptions) *treeRenderer {
 	return &treeRenderer{opts: opts, fira: os.Getenv("UNICODE_PROGRESS_BAR") == "true"}
 }
 
+// Query the descriptor without changing the file's blocking mode. If the
+// descriptor is unavailable, leave the terminal setting at its default.
+func inspectDescriptor(f *os.File, inspect func(uintptr)) {
+	if conn, err := f.SyscallConn(); err == nil {
+		_ = conn.Control(inspect)
+	}
+}
+
 func (r *treeRenderer) size() (int, int) {
 	w, h := r.opts.Width, r.opts.Height
-	if w == 0 || h == 0 {
-		if f, ok := r.opts.Writer.(*os.File); ok {
-			if cols, rows, err := term.GetSize(int(f.Fd())); err == nil {
-				if w == 0 {
-					w = cols
-				}
-				if h == 0 {
-					h = rows
-				}
+	if f, ok := r.opts.Writer.(*os.File); ok && (w == 0 || h == 0) {
+		inspectDescriptor(f, func(fd uintptr) {
+			cols, rows, err := term.GetSize(int(fd))
+			if err != nil {
+				return
 			}
-		}
+			if w == 0 {
+				w = cols
+			}
+			if h == 0 {
+				h = rows
+			}
+		})
 	}
 	if w == 0 {
 		w = 80
@@ -76,27 +100,81 @@ func (r *treeRenderer) erase(b *strings.Builder) {
 			fmt.Fprintf(b, "\x1b[%dA", up)
 		}
 		b.WriteString("\x1b[J")
+		if r.outputColumn > 0 {
+			fmt.Fprintf(b, "\x1b[1A\x1b[%dG", r.outputColumn+1)
+		}
 	}
 }
 
 func (r *treeRenderer) draw(records []record) error {
+	if r.records != nil {
+		r.tick++
+	}
+	r.records = records
+	r.frame = treeFrame{}
+	return r.redraw()
+}
+
+func (r *treeRenderer) redraw() error {
+	if r.waitForNewline {
+		return r.clear()
+	}
 	width, height := r.size()
-	frame, lines := renderTree(records, width-1, height-1, r.tick, r.fira)
+	column, limit := 0, height-1
+	if len(r.partial) > 0 {
+		text := string(r.partial)
+		// A later write can complete the last UTF-8 character.
+		if !utf8.ValidString(text) {
+			return r.clear()
+		}
+		column = uniseg.StringWidth(text)
+		if column >= width || strings.IndexFunc(text, unicode.IsControl) >= 0 {
+			// Once text wraps or moves the cursor, its column is unknown.
+			r.waitForNewline = true
+			return r.clear()
+		}
+		if column == 0 {
+			return r.clear()
+		}
+		// Keep the partial output line on screen above the frame.
+		limit--
+	}
+	if r.records == nil {
+		return nil
+	}
+	if r.frame.width != width || r.frame.limit != limit {
+		text, lines := renderTree(r.records, width-1, limit, r.tick, r.fira)
+		r.frame = treeFrame{text: text, lines: lines, width: width, limit: limit}
+	}
 	var b strings.Builder
 	r.erase(&b)
-	b.WriteString(frame)
+	if r.frame.lines > 0 {
+		if column > 0 {
+			b.WriteString("\r\n")
+		} else if r.afterNewline {
+			// A bare LF can leave the terminal at the previous column.
+			b.WriteByte('\r')
+		}
+		b.WriteString(r.frame.text)
+		r.afterNewline = false
+	}
 	if err := r.write(b.String()); err != nil {
 		return err
 	}
-	r.lines = lines
-	r.tick++
+	r.lines = r.frame.lines
+	r.outputColumn = column
 	return nil
 }
 
 func (r *treeRenderer) clear() error {
 	var b strings.Builder
 	r.erase(&b)
-	return r.write(b.String())
+	if err := r.write(b.String()); err != nil {
+		return err
+	}
+	r.lines = 0
+	r.outputColumn = 0
+	return nil
 }
 
 func (r *treeRenderer) write(s string) error {
@@ -104,10 +182,16 @@ func (r *treeRenderer) write(s string) error {
 		return nil
 	}
 	n, err := io.WriteString(r.opts.Writer, s)
-	if err == nil && n != len(s) {
-		err = io.ErrShortWrite
+	if err != nil {
+		return err
 	}
-	return err
+	if n != len(s) {
+		return io.ErrShortWrite
+	}
+	if w, ok := r.opts.Writer.(interface{ Flush() error }); ok {
+		return w.Flush()
+	}
+	return nil
 }
 
 func (p *Progress) renderResult(err error) error {

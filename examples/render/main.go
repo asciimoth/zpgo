@@ -1,4 +1,4 @@
-// This example needs exclusive access to the terminal used by stderr.
+// This example draws a local progress tree on stderr.
 package main
 
 import (

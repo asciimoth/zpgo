@@ -145,11 +145,28 @@ Rendering is an explicit choice. It starts only if `File` is nil,
 environment channel does not enable the renderer. A supplied pipe always takes
 priority. A nil `Renderer` keeps the existing behavior.
 
-The caller must give the renderer **exclusive access to the terminal** until
-`Close` returns. Start on an empty line. Do not write logs or child process output
-to that terminal while the display is active. This includes stdout and stderr
-when they share a terminal. The renderer does not capture standard streams or
-provide an interface for additional messages.
+Start on an empty line. To write above the tree, use the same reporter for all
+output to its terminal. Each call writes to its named stream. For example:
+
+```go
+p.PrintfStdout("built %s\n", name)
+p.PrintStderr("checking archive\n")
+p.WriteStdout(data)
+```
+
+Use `PrintStdout` and `PrintStderr` for `fmt.Print` formatting. Use
+`PrintfStdout` and `PrintfStderr` for format strings. Use `WriteStdout` and
+`WriteStderr` for raw bytes. Each method returns the payload byte count and an
+error. A stream write error is returned to the caller. A renderer write error
+also sets `p.Err()`. These methods work with pipe reporting or with reporting
+disabled. Direct writes, including child process output, can disrupt the tree.
+
+A partial text line can continue in the next call. If a line wraps or contains
+terminal controls, the renderer can wait for a newline before it draws again.
+Use `\r\n` for line breaks on terminals in raw mode. When a custom writer
+wraps a stream, the renderer assumes that both streams share its terminal.
+If the writer has a `Flush() error` method, the renderer calls it after each
+display write so that messages appear in order.
 
 The writer must support ANSI cursor movement and UTF-8. A nil `Writer` uses
 `os.Stderr`. No terminal check is made, so callers must omit `Renderer` when
@@ -162,7 +179,7 @@ line separators, direction controls, and invalid UTF-8 with `?`.
 
 `Manual`, `RefreshInterval`, and `InitialDelay` also control the renderer.
 `Flush` redraws the tree. Renderer writes are synchronous and can block, including
-during `Close`. A write error disables reporting and is available through `Err`.
+during `Close`. A renderer write error disables reporting and sets `Err`.
 Local rendering works on all platforms with a suitable writer; child progress
 pipes still require a supported Unix platform.
 
@@ -283,7 +300,10 @@ channel disables reporting without an error.
 | `Root()` | Get the root task. |
 | `Enabled()` | Check whether pipe reporting or local rendering is active. |
 | `Flush()` | Collect child reports and send or draw the current tree. |
-| `Err()` | Get the first permanent output error, if any. |
+| `PrintStdout()`, `PrintStderr()` | Print values above the tree. |
+| `PrintfStdout()`, `PrintfStderr()` | Print with a format string. |
+| `WriteStdout()`, `WriteStderr()` | Write raw bytes to the named stream. |
+| `Err()` | Get the first permanent error from the progress pipe or renderer. |
 | `Close()` | Send a final report or clear the display, and free resources. |
 
 Always close the reporter. Use `defer p.Close()` to release its resources when
