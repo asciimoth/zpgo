@@ -3,10 +3,12 @@ package zpgo
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -66,6 +68,66 @@ func TestOutputMethods(t *testing.T) {
 	}
 }
 
+func TestBinaryOutputRedirection(t *testing.T) {
+	const child = "ZPGO_TEST_BINARY_OUTPUT"
+	var values [256]byte
+	for i := range values {
+		values[i] = byte(i)
+	}
+	wantStdout := bytes.Repeat(values[:], 256)
+	wantStderr := wantStdout[1:]
+	if os.Getenv(child) == "1" {
+		p, err := NewAuto()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := p.WriteStdout(wantStdout); n != len(wantStdout) || err != nil {
+			t.Fatalf("WriteStdout returned %d, %v", n, err)
+		}
+		if n, err := p.WriteStderr(wantStderr); n != len(wantStderr) || err != nil {
+			t.Fatalf("WriteStderr returned %d, %v", n, err)
+		}
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(0) // Suppress the test runner's output on stdout.
+	}
+	if runtime.GOARCH == "wasm" {
+		t.Skip("subprocesses are unavailable on WebAssembly")
+	}
+	withoutProgressEnv(t)
+	for _, fileStream := range []string{"stdout", "stderr"} {
+		t.Run(fileStream+" to file", func(t *testing.T) {
+			file := outputFile(t)
+			var pipe bytes.Buffer // os/exec connects the child to this buffer through a pipe.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBinaryOutputRedirection$")
+			cmd.Env = append(cmd.Environ(), child+"=1", "ZPG_NO_PROGRESS=", "GORACE=atexit_sleep_ms=0")
+			if fileStream == "stdout" {
+				cmd.Stdout, cmd.Stderr = file, &pipe
+			} else {
+				cmd.Stdout, cmd.Stderr = &pipe, file
+			}
+			runErr := cmd.Run()
+			stdout, stderr := []byte(fileOutput(t, file)), pipe.Bytes()
+			if fileStream == "stderr" {
+				stdout, stderr = stderr, stdout
+			}
+			if runErr != nil {
+				t.Fatalf("child process: %v\nstdout tail: %q\nstderr tail: %q", runErr,
+					stdout[max(0, len(stdout)-256):], stderr[max(0, len(stderr)-256):])
+			}
+			if !bytes.Equal(stdout, wantStdout) {
+				t.Errorf("stdout differs from the %d-byte payload (got %d bytes)", len(wantStdout), len(stdout))
+			}
+			if !bytes.Equal(stderr, wantStderr) {
+				t.Errorf("stderr differs from the %d-byte payload (got %d bytes)", len(wantStderr), len(stderr))
+			}
+		})
+	}
+}
+
 func TestOutputBetweenFrames(t *testing.T) {
 	f := outputFile(t)
 	captureStreams(t, f, f)
@@ -95,7 +157,9 @@ func TestRedirectedOutput(t *testing.T) {
 	p := localReporter(t, stderr, Options{Manual: true, RootName: "root"})
 	_ = p.Flush()
 	before := fileOutput(t, stderr)
-	_, _ = p.WriteStdout([]byte{0, 0xff})
+	if n, err := p.WriteStdout([]byte{0, 0xff}); n != 2 || err != nil {
+		t.Fatalf("WriteStdout returned %d, %v", n, err)
+	}
 	if got := fileOutput(t, stderr); got != before {
 		t.Fatalf("redirected write changed tree: %q", got)
 	}

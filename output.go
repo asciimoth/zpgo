@@ -27,9 +27,11 @@ func (p *Progress) PrintfStderr(format string, args ...any) (int, error) {
 	return p.WriteStderr(fmt.Appendf(nil, format, args...))
 }
 
-// WriteStdout writes data unchanged to stdout, in sync with local rendering.
-// The byte count includes only data written to stdout. Output also works
-// when reporting is disabled or closed.
+// WriteStdout writes bytes to stdout in sync with local rendering. A file or
+// pipe receives data unchanged, including NUL and invalid UTF-8. Use a
+// separate destination for the renderer when stdout carries binary data.
+// The byte count covers only the payload. Output also works when reporting
+// is disabled or closed.
 func (p *Progress) WriteStdout(data []byte) (int, error) {
 	return p.writeOutput(os.Stdout, data)
 }
